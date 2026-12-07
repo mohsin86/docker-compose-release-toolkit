@@ -1,0 +1,154 @@
+# Release images — publishes the production channel the VPS controller reads.
+#
+# Trigger: push to main ONLY. PRs build nothing and publish nothing.
+# This workflow builds the runner + migrator images from
+# deploy/vps/Dockerfile.release, generates deploy/cd/release-manifest.json
+# first (the Dockerfile COPYs it into both images), and publishes the
+# production-channel marker that deploy/cd/controller.py reads:
+#   <IMAGE_REPO>:production-channel  ->  /release.json
+#   { "commit": "<40-hex>", "runner": "<IMAGE_REPO>@sha256:…",
+#     "migrator": "<IMAGE_REPO>@sha256:…", "sequence": <github.run_number> }
+#
+# Sequence is github.run_number: monotonic per workflow, > 0, as the
+# controller requires. Do NOT rename this workflow file after the first
+# production-channel publish — a new workflow path can reset run_number
+# and the controller will then BLOCK the channel as a stale sequence.
+#
+# Keep the GHCR package private. The VPS pulls with a narrowly scoped
+# read-only credential; it never needs write access.
+# No production credentials, no DATABASE_URL, no migration runs here.
+# The build uses unreachable placeholder DATABASE_URLs only.
+name: Release images
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  packages: write
+
+# Never cancel a publish in flight: a half-published channel could
+# leave runner/migrator digests pointing at different commits.
+concurrency:
+  group: release-images
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+  # IMAGE_NAME defaults to this repository (owner/repo). Override only if
+  # your GHCR image name deliberately differs from the repo name.
+  IMAGE_NAME: ${{ github.repository }}
+
+jobs:
+  build-and-publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          # create-release-manifest.mjs reads committed git history.
+          fetch-depth: 0
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Run CD gate unit tests (Python)
+        run: python3 -m unittest -v test_classify test_controller test_config
+        working-directory: deploy/cd
+
+      - name: Run migration gate unit tests (Node)
+        run: node --test check-image-history.test.mjs migration-preflight.test.mjs
+        working-directory: deploy/cd
+
+      - name: Generate release manifest
+        run: |
+          node deploy/cd/create-release-manifest.mjs
+          node -e "const m=JSON.parse(require('fs').readFileSync('./deploy/cd/release-manifest.json','utf8')); if(m.commit!=='${{ github.sha }}') throw new Error('manifest commit mismatch'); if(!Array.isArray(m.migrations)||!m.migrations.length) throw new Error('manifest has no migrations'); if(!m.tree||!Object.keys(m.tree).length) throw new Error('manifest has no tree'); console.log('manifest OK:', m.commit, m.migrations.length, 'migrations');"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push runner image (by digest)
+        id: runner
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/vps/Dockerfile.release
+          target: runner
+          push: true
+          provenance: false
+          outputs: type=image,push-by-digest=true,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Build and push migrator image (by digest)
+        id: migrator
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/vps/Dockerfile.release
+          target: migrator
+          push: true
+          provenance: false
+          outputs: type=image,push-by-digest=true,name=${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
+          labels: |
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+
+      - name: Publish production-channel marker
+        env:
+          RUNNER_DIGEST: ${{ steps.runner.outputs.digest }}
+          MIGRATOR_DIGEST: ${{ steps.migrator.outputs.digest }}
+          REGISTRY: ${{ env.REGISTRY }}
+          IMAGE_NAME: ${{ env.IMAGE_NAME }}
+        run: |
+          set -euo pipefail
+          test -n "$RUNNER_DIGEST" && test -n "$MIGRATOR_DIGEST"
+          mkdir -p .channel
+          cp deploy/cd/Dockerfile.channel .channel/Dockerfile
+          python3 - "$RUNNER_DIGEST" "$MIGRATOR_DIGEST" <<'PY'
+          import json, os, sys
+          release = {
+              "commit": os.environ["GITHUB_SHA"],
+              "runner": f"{os.environ['REGISTRY']}/{os.environ['IMAGE_NAME']}@{sys.argv[1]}",
+              "migrator": f"{os.environ['REGISTRY']}/{os.environ['IMAGE_NAME']}@{sys.argv[2]}",
+              "sequence": int(os.environ["GITHUB_RUN_NUMBER"]),
+          }
+          assert release["sequence"] > 0
+          with open(".channel/release.json", "w", encoding="utf-8") as f:
+              json.dump(release, f, indent=2)
+              f.write("\n")
+          print(release)
+          PY
+          docker buildx build --push \
+            --tag "${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:production-channel" \
+            --label org.opencontainers.image.revision="${{ github.sha }}" \
+            --label org.opencontainers.image.source="${{ github.server_url }}/${{ github.repository }}" \
+            .channel
+
+      - name: Summary
+        run: |
+          {
+            echo "### Production images published"
+            echo ""
+            echo "- Commit: \`${{ github.sha }}\`"
+            echo "- Sequence (run_number): \`${{ github.run_number }}\`"
+            echo "- Runner: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.runner.outputs.digest }}\`"
+            echo "- Migrator: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}@${{ steps.migrator.outputs.digest }}\`"
+            echo "- Channel: \`${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}:production-channel\`"
+            echo ""
+            echo "The VPS controller in observe-only mode will classify this"
+            echo "release on its next timer run. It deploys nothing until"
+            echo "the enablement file is created separately on the VPS."
+          } >> "$GITHUB_STEP_SUMMARY"

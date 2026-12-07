@@ -1,0 +1,11 @@
+[Unit]
+Description=__APP_SLUG__ intelligent CD controller
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/bin/python3 __CD_STATE_DIR__/bin/controller.py
+TimeoutStartSec=45min

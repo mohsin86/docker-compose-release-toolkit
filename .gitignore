@@ -1,0 +1,5 @@
+__pycache__/
+*.pyc
+deploy/cd/config.json
+deploy/cd/release-manifest.json
+.channel/

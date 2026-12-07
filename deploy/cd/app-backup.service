@@ -1,0 +1,15 @@
+[Unit]
+Description=__APP_SLUG__ scheduled read-only database backup
+After=docker.service network-online.target
+Wants=network-online.target
+Requires=docker.service
+StartLimitIntervalSec=2h
+StartLimitBurst=4
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+ExecStart=/usr/bin/python3 __CD_STATE_DIR__/bin/controller.py backup
+TimeoutStartSec=30min
+Restart=on-failure
+RestartSec=10min

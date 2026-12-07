@@ -1,0 +1,8 @@
+# Production-channel marker image.
+# Built by .github/workflows/release-images.yml from a temp context
+# containing this file (as Dockerfile) + release.json.
+# The controller never runs this image; it only does:
+#   docker create --network none <image>  +  docker cp <id>:/release.json
+# So FROM scratch is enough, and there is no entrypoint / code to execute.
+FROM scratch
+COPY release.json /release.json

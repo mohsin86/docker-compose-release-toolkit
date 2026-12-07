@@ -1,0 +1,8 @@
+[Unit]
+Description=Daily __APP_SLUG__ backup
+[Timer]
+OnCalendar=*-*-* __BACKUP_TIME__:00 __BACKUP_TIMEZONE__
+Persistent=true
+Unit=__APP_SLUG__-backup.service
+[Install]
+WantedBy=timers.target

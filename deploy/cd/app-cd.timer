@@ -1,0 +1,8 @@
+[Unit]
+Description=Check approved production release channel for __APP_SLUG__
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=__POLL_SECONDS__s
+Unit=__APP_SLUG__-cd.service
+[Install]
+WantedBy=timers.target

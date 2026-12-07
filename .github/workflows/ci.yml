@@ -1,0 +1,60 @@
+# Continuous Integration — template.
+# Runs on every push and pull request. Nothing here publishes or deploys.
+# Fill in the CI_* commands for your stack (defaults are the Next.js /
+# TypeScript example). For a non-Node stack, replace the Node steps with
+# your own install / test / lint / build commands and delete the Node setup.
+# The CD gate tests (Python + Node, in deploy/cd/) always run: they are
+# what the release workflow and the VPS controller depend on.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  # Override these per project. Keep the commands in the repo (package.json
+  # scripts), not as inline shell, so CI and local runs match.
+  CI_INSTALL: npm ci --no-audit --no-fund
+  CI_TEST: npm test
+  CI_TYPECHECK: npx tsc --noEmit
+  CI_LINT: npx eslint .
+  CI_BUILD: npm run build
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Node 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install dependencies
+        run: ${{ env.CI_INSTALL }}
+
+      - name: Run tests
+        run: ${{ env.CI_TEST }}
+
+      - name: Typecheck
+        run: ${{ env.CI_TYPECHECK }}
+
+      - name: Lint
+        run: ${{ env.CI_LINT }}
+
+      - name: Production build
+        run: ${{ env.CI_BUILD }}
+
+      - name: Run CD gate unit tests (Python)
+        run: python3 -m unittest -v test_classify test_controller test_config
+        working-directory: deploy/cd
+
+      - name: Run migration gate unit tests (Node)
+        run: node --test check-image-history.test.mjs migration-preflight.test.mjs
+        working-directory: deploy/cd

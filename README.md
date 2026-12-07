@@ -1,70 +1,155 @@
-# Git → Docker Compose release script
+# Git → Docker Compose release toolkit
 
-A configurable, **manual, one-command** application release for a single Docker Compose service. It fetches an approved branch, checks for unsafe repository conditions, saves a rollback image, builds a candidate, replaces only the named service, and verifies container/public health. It **does not** deploy databases, run migrations, restart unrelated dependencies, or verify GitHub Actions checks.
+A reusable **GitHub Actions + VPS controller** pipeline for Docker Compose
+apps, plus the original manual `release.sh` as the emergency path.
+
+Push to `main` → CI checks → CD builds runner + migrator images by digest
+and publishes a production-channel marker → a pull controller on the VPS
+classifies the release and deploys it, with backup, rehearsal, and rollback
+built in.
+
+## What it is
+
+| Piece | What it does |
+|---|---|
+| `release.sh` | Manual, one-command application release (v1). Fetches an approved branch, saves a rollback image, builds a candidate, replaces only the named service, verifies health. Never runs migrations. |
+| `.github/workflows/ci.yml` | CI template: install, tests, typecheck, lint, production build, plus the CD gate tests. |
+| `.github/workflows/release-images.yml` | CD: builds runner + migrator by digest, publishes to GHCR, publishes the production-channel marker. Push to `main` only. |
+| `deploy/cd/controller.py` | VPS pull controller (root, observe-only by default). Polls the channel, classifies FAST / PROTECTED / BLOCKED, deploys or fails closed. |
+| `deploy/cd/classify.py` | The classification rules, config-driven. |
+| `deploy/cd/backup-live-readonly.sh` | Read-only production backup, verified by hash. |
+| `deploy/cd/rehearse-migrations.sh` | Restores the backup into a disposable database and rehearses migrations there. |
+| `deploy/cd/migration-preflight.mjs` + `check-image-history.mjs` | Read-only migration-history gates (Node). |
 
 ## Requirements
 
-Ubuntu/Linux with Bash, Git, Docker Engine + Compose v2, Python 3, curl, flock, `sudo` access to Docker, and an existing Git clone using an authenticated remote. A Docker Compose file must already exist and its selected service must specify a fixed `image:` name. The image must be buildable by `docker build -f ... .` without Compose-only build arguments or secrets. A working production environment and proxy must already be configured.
+Ubuntu/Linux with Bash, Git, Docker Engine + Compose v2, Python 3, Node 22,
+curl, flock, `sudo` access to Docker, and an existing Git clone using an
+authenticated remote. A Docker Compose file must already exist and its
+selected service must specify a fixed `image:` name. A working production
+environment and proxy must already be configured. Cloning this repo alone
+does not provision a server.
 
-## Configure for your application
+v2.0 scope: **Prisma + GHCR only.** Docker Hub and non-Prisma migration
+tools are not implemented; see `docs/MIGRATION_ADAPTERS.md` for the adapter
+interface a future adapter must satisfy.
 
-Keep `release.sh` version-controlled; configure deployment-specific values in a **private launcher** on the server (not GitHub). Example:
+## Quick start
 
-```bash
-#!/usr/bin/env bash
-set -Eeuo pipefail
-export REPO_DIR=/opt/my-app-source
-export COMPOSE_FILE=compose.production.yml
-export SERVICE=web
-export CONTAINER=my-app
-export IMAGE=my-app:latest
-export DOCKERFILE=deploy/Dockerfile
-export BRANCH=main
-export HEALTH_URL=https://app.example.com/health
-export HEALTH_PATTERN='"status":"ok"'
-export DEPENDENCY_CONTAINER=my-redis  # optional; omit if unnecessary
-exec bash "$REPO_DIR/release.sh"
-```
+1. Read `docs/ADOPTING.md` — the 5-step adoption guide. Do not skip it.
+2. Copy `config/app.env.example` to a private VPS launcher and
+   `config/config.example.json` to your `config.json`. Fill in every value.
+   No secrets in either file, ever.
+3. Add the two workflows, fill in your CI commands, push to `main`, and
+   confirm the first channel marker publishes.
+4. Install the controller observe-only, rehearse, approve, then enable one
+   gate at a time in a low-traffic window.
 
-Do not copy the example directly without adjusting all values. Never put secrets or `.env` values into the launcher or the repository. Install and syntax-check: `bash -n release.sh`; `chmod 700 /home/deploy/release-app`.
+## Continuous Integration (CI)
 
-For an ordinary deployment, run `/home/deploy/release-app` after checking that the target branch has passed CI and received approval. When `main` hasn't changed, the script exits without rebuilding. Set `FORCE_REDEPLOY=1` to force a rebuild of the same commit.
+Every push to `main` runs the project's own checks before anything can
+publish: dependency install, automated tests, TypeScript validation, ESLint
+checks, and production build verification. The workflow is a template —
+the commands come from config, so a Next.js project, a plain Node project,
+or a Docker-only project each fill in their own steps. If CI fails,
+nothing is published and nothing on the VPS changes.
 
-## Safety design
+## Continuous Deployment (CD)
 
-- Exclusive filesystem lock prevents concurrent invocations.
-- Refuses dirty tracked files and non-fast-forward history.
-- Detects changes to `prisma/`, `migrations/`, SQL files; stops unless independently reviewed. **Never** assumes that unchanged schema files guarantee app/database compatibility.
-- Refuses a change that would start tracking the VPS-local Compose file.
-- Preserves the previous container image and a restricted Compose snapshot; does not snapshot database data or Docker volumes.
-- Builds an isolated `:candidate-...` image before promoting `:latest`.
-- Recreates only the selected application service with `--no-deps --no-build`.
-- An EXIT handler attempts image rollback and container recreation after failure during promotion/cutover.
-- Keeps the checked-out Git source at the new commit after image rollback; review before next release.
-- **Not zero downtime:** replacing the container interrupts active requests briefly.
-- No `prisma migrate`, `db push`, seed, reset, SQL mutation, `docker compose down`, or volume prune commands.
+After CI passes, the release workflow builds two images from the same
+commit — a runner (the app) and a migrator (database tooling) — labels them
+with the exact commit and repo source, publishes both by immutable digest
+to GHCR, and publishes a channel marker containing
+`{commit, runner, migrator, sequence}` where `sequence` is the workflow run
+number. The VPS controller polls that marker (default every 60 seconds),
+pulls both images by digest, verifies the labels and the release manifest,
+and only then decides what to do. **Do not rename the release workflow
+after the first publish** — the sequence must keep increasing.
 
-## Important limitations
+## Database safety — Expand-and-Contract + rehearsal
 
-- CI checks, approvals, release tags, and database backward compatibility must be verified outside the script.
-- An HTTP health endpoint can return OK even if business workflows are broken. Perform read-only smoke tests after release.
-- Rollback cannot undo database/data changes or guarantee compatibility with any irreversible external effects.
-- The script relies on expected Docker image and container names matching Compose; inspect first.
-- Docker images may contain sensitive build-time information; do not add secrets through Docker build arguments.
-- If a custom Compose build needs additional contexts, args, or private registry access, adapt the candidate build step and test in staging.
-- A failed rollback may require operator intervention. Release records reside in `${HOME}/docker-release-backups` by default.
-- A private config launcher is required on a new VPS; it also needs Docker/Compose, Git credentials, TLS, production config, networks, and backups. Cloning this repo alone does not provision a new server.
+Database changes are the dangerous part, so they are never deployed on
+trust. First, follow Expand-and-Contract: ship a migration that only
+*adds* (new column/table, nullable or with a default), deploy code that
+works with both the old and the new schema, then in a later release remove
+what is no longer needed. Never ship a migration that drops, renames, or
+rewrites data in the same release as code that depends on the new shape.
+Second, every release is classified before it deploys (below). Third, for
+any release with pending migrations, the controller takes a read-only
+backup of live, restores it into a disposable database with no network
+access, runs the migrations there, and only proceeds if the rehearsal's
+before/after migration history, integrity checks, and pending list all
+match. A failed rehearsal blocks the deploy; a failed live migration is
+never silently restored — read the release record first.
+See `docs/DATABASE_SAFETY.md`.
+
+## FAST / PROTECTED / BLOCKED
+
+- **FAST** — No pending migrations and only presentation-only changes, or
+  application-only code changes that exactly match the reviewed
+  `application-review.json` for that commit: deploy directly, no backup.
+- **PROTECTED** — Any other app/operational change, or approved pending
+  migrations: stop the app writers, take a read-only backup, rehearse the
+  migrations on a disposable copy, apply them, then deploy.
+- **BLOCKED** — Migration history conflict, schema files changed with no
+  pending migration, or a pending migration without an exact approval
+  (matching name, SHA-256, classification, and `reviewed: true`): no
+  deploy, no backup, no migration. The release is recorded as observed so
+  a human can see the exact reason.
+
+Restricted SQL (`DROP` / `TRUNCATE` / `DELETE` / `UPDATE` / `RENAME` /
+`ALTER COLUMN` / `EXECUTE` / `DO` / `CREATE FUNCTION|TRIGGER|PROCEDURE`)
+needs a second, separate restricted approval on the VPS (root, mode 600,
+never in git), plus a confirmed single-writer boundary — only the listed
+writers may write to production during a migration release. If any listed
+writer cannot be stopped, migrations stay BLOCKED.
+
+## Rollback
+
+The previous image is always preserved as a rollback tag and the previous
+Compose overlay is saved in the release record. A FAST failure, a
+pre-migration failure, or a fully-applied migration with a reviewed
+rollback is rolled back at the application level and health-checked. A
+failed migration is *not* automatically restored from backup — that needs
+a human decision, because new data may have been written after the
+migration. The controller writes `hold.json` and stops deploying until a
+human reads the record and clears it. Rollback cannot undo database/data
+changes or irreversible external effects.
+
+## Manual path (`release.sh`)
+
+`release.sh` stays as the emergency manual path — e.g. to deploy a fix the
+controller itself blocks. It fetches an approved branch, refuses dirty /
+non-fast-forward history, stops on schema changes unless
+`ALLOW_SCHEMA_CHANGES=1`, saves a rollback image + Compose snapshot,
+builds a `:candidate-…` image, promotes it, recreates only the named
+service, and health-checks. It does **not** deploy databases, run
+migrations, restart unrelated dependencies, or verify GitHub Actions
+checks. See the "Configure for your application" section in the v1 README
+history; the launcher example now lives in `config/app.env.example`.
+
+## Limitations (honest)
+
+- Not zero downtime — replacing the container interrupts active requests briefly.
+- A passing health endpoint does not prove business workflows work — run read-only smoke tests after release.
+- The controller checks the app's identity, environment, storage, and health, but it cannot know your app's business rules.
+- Backups are on-VPS release records by default — add offsite backup separately if you need it.
+- The manual `release.sh` still cannot deploy databases or run migrations.
+- Cloning this repo alone does not provision a server — Docker, Git credentials, TLS, production config, networks, and backups must already exist.
 
 ## Manual recovery
 
-Check `docker ps`, `docker logs`, and release record. Find the latest rollback tag in the release record, and if compatible:
+Check `docker ps`, `docker logs`, and the release record. Find the latest
+rollback tag in the release record, and if compatible:
 
 ```bash
 sudo docker image tag my-app:rollback-YYYYMMDDTHHMMSS-abcd1234 my-app:latest
 sudo docker compose -f compose.production.yml up -d --no-deps --no-build --force-recreate web
 ```
 
-Replace example names and tag with actual release record values. Do not run the example unmodified.
+Replace example names and tag with actual release record values. Do not
+run the example unmodified. See `docs/OPERATIONS.md` for hold / emergency
+stop.
 
 ## License
 

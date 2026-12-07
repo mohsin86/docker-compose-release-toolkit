@@ -1,8 +1,12 @@
 # Migration adapter interface
 
-v2.0 ships one adapter: **Prisma** (Postgres). A future adapter
-(Flyway, Alembic, a custom SQL runner, or `none` for apps with no
-database) must satisfy this contract before it can be used by the
+v2.0 ships one adapter: **Prisma** (Postgres). That means Node.js +
+Prisma + Postgres is the only stack with working CD + migrations.
+A Node.js app with Drizzle, TypeORM, Sequelize, Knex, Mongoose /
+MongoDB, MySQL, or plain SQL does **not** work with CD today — it
+needs an adapter, just like Python / PHP / Rust / Go. A future adapter
+(Flyway, Alembic, Drizzle, TypeORM, a custom SQL runner, or `none` for
+apps with no database) must satisfy this contract before it can be used by the
 controller, the rehearsal script, and the manifest generator. Do not
 claim an adapter works until all five parts are implemented and tested
 with the disposable-rehearsal flow.

@@ -10,15 +10,35 @@ built in.
 
 ## Supported stacks
 
-**Node.js — full support in v2.0.** The CI template, the Dockerfile
-template, and the migration adapter are all Node.js / Prisma / Postgres.
-A Node.js app works out of the box — fill in your config and go.
+**Node.js + Prisma + Postgres — full support in v2.0.** That is the
+only stack where CI + CD + migrations all work out of the box. A Node.js
+app with Prisma works — fill in your config and go.
 
-**Python, PHP, Rust, Go — possible, not out of the box.** The controller,
-classification, backup, health check, and FAST / PROTECTED / BLOCKED logic
-are language-free — they only pull Docker images and run Docker Compose.
-But you must adapt 3 things first (see `docs/ADOPTING.md`, Step 2, and
-`docs/MIGRATION_ADAPTERS.md`):
+**Node.js without Prisma — CD will break, and I was wrong to say
+"Node.js works".** Most Node apps do not use Prisma — they use Drizzle,
+TypeORM, Sequelize, Knex, Mongoose / MongoDB, MySQL, or plain SQL.
+For those, the CD pipeline fails today, because:
+
+- `create-release-manifest.mjs` throws `No committed migrations found
+  in prisma/migrations` if there is no `prisma/migrations/` folder,
+  and the release workflow also fails if the manifest has 0 migrations.
+- The `migrator` image in `Dockerfile.release` copies `prisma/` and
+  `prisma.config.ts` and runs `prisma migrate deploy` — it will not
+  build / run for another ORM.
+- The controller expects the `_prisma_migrations` history table.
+
+What still works for a non-Prisma Node app: CI (tests, build) and the
+manual `release.sh` path, which just builds your own Dockerfile.
+What does **not** work yet: automatic CD with migrations. To fix it,
+implement a migration adapter for your ORM — see
+`docs/MIGRATION_ADAPTERS.md` — and do not enable CD until it passes
+the disposable-rehearsal test.
+
+**Python, PHP, Rust, Go — same as non-Prisma Node: possible, not out
+of the box.** The controller, classification, backup, health check, and
+FAST / PROTECTED / BLOCKED logic are language-free — they only pull
+Docker images and run Docker Compose. But you must adapt 3 things
+first (see `docs/ADOPTING.md`, Step 2, and `docs/MIGRATION_ADAPTERS.md`):
 
 1. **CI** — replace the Node commands in `ci.yml` with your stack's
    install / test / lint / build commands.

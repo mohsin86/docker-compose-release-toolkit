@@ -37,7 +37,8 @@ token (GHCR), the database password (in the backup service file, root
 
    | Stack | Install | Test | Lint / typecheck | Build |
    |---|---|---|---|---|
-   | Node.js (supported) | `npm ci` | `npm test` | `npx tsc --noEmit`, `npx eslint .` | `npm run build` |
+   | Node.js + Prisma (supported) | `npm ci` | `npm test` | `npx tsc --noEmit`, `npx eslint .` | `npm run build` |
+   | Node.js, other ORM (Drizzle, TypeORM, Sequelize, Knex, Mongoose) | same CI as above | same | same | same — but CD with migrations will fail until you build a migration adapter, see Step 2.3 |
    | Python | `pip install -r requirements.txt` | `pytest` | `ruff check .` | — (or your build step) |
    | PHP | `composer install` | `vendor/bin/phpunit` | `vendor/bin/phpstan` | — (or your build step) |
    | Rust | `cargo fetch` | `cargo test` | `cargo clippy` | `cargo build --release` |

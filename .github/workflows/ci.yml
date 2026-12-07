@@ -34,21 +34,30 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: "22"
-          cache: npm
+          # No `cache: npm` here on purpose: the toolkit repo itself has no
+          # package-lock.json, and setup-node fails the whole run when the
+          # lockfile is missing. Projects with a lockfile can re-add it.
+          # (The app steps below are skipped when there is no package.json,
+          # so this workflow stays green on the template repo itself.)
 
       - name: Install dependencies
+        if: hashFiles('package.json') != ''
         run: ${{ env.CI_INSTALL }}
 
       - name: Run tests
+        if: hashFiles('package.json') != ''
         run: ${{ env.CI_TEST }}
 
       - name: Typecheck
+        if: hashFiles('package.json') != ''
         run: ${{ env.CI_TYPECHECK }}
 
       - name: Lint
+        if: hashFiles('package.json') != ''
         run: ${{ env.CI_LINT }}
 
       - name: Production build
+        if: hashFiles('package.json') != ''
         run: ${{ env.CI_BUILD }}
 
       - name: Run CD gate unit tests (Python)

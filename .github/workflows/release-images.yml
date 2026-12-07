@@ -42,6 +42,12 @@ env:
 
 jobs:
   build-and-publish:
+    # The toolkit repo itself is a template: it has no app, no package.json
+    # and no prisma/migrations, so the manifest generator throws ("No
+    # committed migrations found") and the Dockerfile has nothing to copy.
+    # Skip instead of failing there. In a real app repo both exist and this
+    # job runs on every push to main, exactly as before.
+    if: ${{ hashFiles('package.json') != '' && hashFiles('prisma/migrations/**') != '' }}
     runs-on: ubuntu-latest
     steps:
       - name: Check out main

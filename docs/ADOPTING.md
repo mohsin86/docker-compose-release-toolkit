@@ -31,12 +31,30 @@ token (GHCR), the database password (in the backup service file, root
 ## Step 2 — Wire CI + CD
 
 1. Add `.github/workflows/ci.yml` — fill in `CI_INSTALL` / `CI_TEST` /
-   `CI_LINT` / `CI_BUILD` for your stack (Next.js example shipped; a plain
-   Docker-only project fills in its own commands).
-2. Add `.github/workflows/release-images.yml` — set `REGISTRY` /
+   `CI_LINT` / `CI_BUILD` for your stack. Node.js example shipped.
+   For other stacks, replace the Node setup step too, and use these
+   as a starting point — then test them locally first:
+
+   | Stack | Install | Test | Lint / typecheck | Build |
+   |---|---|---|---|---|
+   | Node.js (supported) | `npm ci` | `npm test` | `npx tsc --noEmit`, `npx eslint .` | `npm run build` |
+   | Python | `pip install -r requirements.txt` | `pytest` | `ruff check .` | — (or your build step) |
+   | PHP | `composer install` | `vendor/bin/phpunit` | `vendor/bin/phpstan` | — (or your build step) |
+   | Rust | `cargo fetch` | `cargo test` | `cargo clippy` | `cargo build --release` |
+   | Go | `go mod download` | `go test ./...` | `go vet ./...` | `go build -o app .` |
+
+   The CD gate tests in `deploy/cd/` (Python + Node) always run — they
+   are the toolkit's own tests, not your app's. Do not remove them.
+2. Replace `deploy/vps/Dockerfile.release` if you are not on Node.js —
+   keep the `runner` + `migrator` targets and the manifest copy, and
+   replace the base image / build / start commands with your stack's.
+3. If you are not on Prisma / Postgres, implement a migration adapter
+   first — see `docs/MIGRATION_ADAPTERS.md`. Do not enable CD until the
+   adapter passes the disposable-rehearsal test.
+4. Add `.github/workflows/release-images.yml` — set `REGISTRY` /
    `IMAGE_NAME` (defaults to your repo). Keep the GHCR package **private**;
    create a narrow read-only registry credential for the VPS only.
-3. Push to `main` and confirm the first channel marker publishes with
+5. Push to `main` and confirm the first channel marker publishes with
    commit, sequence, and both digests. **Do not rename this workflow after
    the first publish** — the sequence (`github.run_number`) must keep
    increasing, or the controller blocks the channel as stale.

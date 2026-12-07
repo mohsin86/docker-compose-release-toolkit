@@ -8,6 +8,31 @@ and publishes a production-channel marker → a pull controller on the VPS
 classifies the release and deploys it, with backup, rehearsal, and rollback
 built in.
 
+## Supported stacks
+
+**Node.js — full support in v2.0.** The CI template, the Dockerfile
+template, and the migration adapter are all Node.js / Prisma / Postgres.
+A Node.js app works out of the box — fill in your config and go.
+
+**Python, PHP, Rust, Go — possible, not out of the box.** The controller,
+classification, backup, health check, and FAST / PROTECTED / BLOCKED logic
+are language-free — they only pull Docker images and run Docker Compose.
+But you must adapt 3 things first (see `docs/ADOPTING.md`, Step 2, and
+`docs/MIGRATION_ADAPTERS.md`):
+
+1. **CI** — replace the Node commands in `ci.yml` with your stack's
+   install / test / lint / build commands.
+2. **Dockerfile** — replace `deploy/vps/Dockerfile.release` with your
+   stack's base image and build / start commands. Keep the two targets
+   (`runner` + `migrator`) and copy `release-manifest.json` into both.
+3. **Migrations** — implement a migration adapter for your tool
+   (Alembic, Flyway / Laravel, sqlx / diesel, golang-migrate, or `none`
+   for no database). Do not enable CD until the adapter passes the
+   disposable-rehearsal test.
+
+If your app has no database, use the manual `release.sh` path for now —
+the `none` adapter is not built yet.
+
 ## What it is
 
 | Piece | What it does |
@@ -30,9 +55,10 @@ selected service must specify a fixed `image:` name. A working production
 environment and proxy must already be configured. Cloning this repo alone
 does not provision a server.
 
-v2.0 scope: **Prisma + GHCR only.** Docker Hub and non-Prisma migration
-tools are not implemented; see `docs/MIGRATION_ADAPTERS.md` for the adapter
-interface a future adapter must satisfy.
+v2.0 scope: **Node.js + Prisma + Postgres + GHCR only, full support.**
+Docker Hub and non-Prisma migration tools are not implemented; see
+`docs/MIGRATION_ADAPTERS.md` for the adapter interface a future adapter
+must satisfy. For Python / PHP / Rust / Go, see "Supported stacks" above.
 
 ## Quick start
 
